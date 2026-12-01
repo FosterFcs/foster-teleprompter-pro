@@ -22,6 +22,8 @@ var PRICES = {
 };
 var LIFETIME_INST = { count: 6, launch: 17.9, official: 35.9 };
 var LIFETIME_UNTIL = "2099-12-31";
+var AFF_PCT = 20;
+var AFF_MONTHLY_MAX = 6;
 function launchEnd(env) {
   return env.LAUNCH_END || LAUNCH_END;
 }
@@ -60,6 +62,14 @@ var worker_default = {
           return await restore(request, env);
         case "POST /api/ideia":
           return await ideia(request, env);
+        case "POST /api/parceiro":
+          return await affSignup(request, env);
+        case "GET /api/parceiro":
+          return await affPublic(url, env);
+        case "POST /api/parceiro/painel":
+          return await affPanel(request, env);
+        case "POST /api/admin/parceiros":
+          return await adminAff(request, env);
         case "POST /api/webhook/asaas":
           return await webhook(request, env);
         default:
@@ -100,6 +110,7 @@ async function subscribe(request, env) {
   if (!validCpfCnpj(cpf)) throw publicError("CPF ou CNPJ inv\xE1lido.");
   if (!PLAN_CYCLE[plan] && plan !== "lifetime") throw publicError("Plano inv\xE1lido.");
   const parcel = plan === "lifetime" && body.pay === "parcelado";
+  let refCode = normCode(body.ref);
   let upgradeFrom = null;
   const existingToken = await env.PAYMENTS_KV.get(`mail:${email}`);
   if (existingToken) {
@@ -116,6 +127,13 @@ async function subscribe(request, env) {
     }
     if (lic2 && lic2.upgradeFrom && !upgradeFrom && lic2.status !== "active") upgradeFrom = lic2.upgradeFrom;
   }
+  if (!refCode && upgradeFrom) {
+    const old = await getLicense(env, upgradeFrom);
+    if (old && old.ref) refCode = old.ref;
+  }
+  const aff = refCode ? await getAff(env, refCode) : null;
+  const useAff = aff && aff.status === "active" && aff.email !== email ? aff : null;
+  const split = useAff && useAff.walletId ? [{ walletId: useAff.walletId, percentualValue: AFF_PCT }] : null;
   const found = await asaas(env, "GET", `/customers?cpfCnpj=${cpf}&limit=1`);
   let customerId = found?.data?.[0]?.id;
   if (!customerId) {
@@ -131,7 +149,7 @@ async function subscribe(request, env) {
   const value = priceOf(env, plan);
   if (plan === "lifetime") {
     const ref = `ftp:${token.slice(0, 16)}`;
-    const pay = parcel ? await asaas(env, "POST", "/payments", {
+    const payBody = parcel ? {
       customer: customerId,
       billingType: "CREDIT_CARD",
       installmentCount: LIFETIME_INST.count,
@@ -139,14 +157,15 @@ async function subscribe(request, env) {
       dueDate: todayBR(),
       description: `Foster Studio PRO \u2014 Vital\xEDcio (${LIFETIME_INST.count}x no cart\xE3o)`,
       externalReference: ref
-    }) : await asaas(env, "POST", "/payments", {
+    } : {
       customer: customerId,
       billingType: "UNDEFINED",
       value,
       dueDate: addDays(todayBR(), 1),
       description: "Foster Studio PRO \u2014 Vital\xEDcio",
       externalReference: ref
-    });
+    };
+    const { data: pay, splitOk } = await createWithSplit(env, "/payments", payBody, split);
     const licL = {
       env: currentEnv(env),
       token,
@@ -160,6 +179,8 @@ async function subscribe(request, env) {
       paymentId: pay.id,
       installmentId: pay.installment || null,
       upgradeFrom,
+      ref: useAff ? useAff.code : null,
+      refSplit: splitOk,
       status: "pending",
       paidUntil: null,
       invoiceUrl: pay.invoiceUrl || null,
@@ -171,7 +192,7 @@ async function subscribe(request, env) {
     await env.PAYMENTS_KV.put(`mail:${email}`, token);
     return json({ token, invoiceUrl: licL.invoiceUrl, license: publicLicense(licL, env) });
   }
-  const sub = await asaas(env, "POST", "/subscriptions", {
+  const { data: sub, splitOk: subSplitOk } = await createWithSplit(env, "/subscriptions", {
     customer: customerId,
     billingType: "UNDEFINED",
     value,
@@ -179,7 +200,7 @@ async function subscribe(request, env) {
     cycle: PLAN_CYCLE[plan],
     description: `Foster Studio PRO \u2014 ${plan === "monthly" ? "Mensal" : "Anual"}`,
     externalReference: `ftp:${token.slice(0, 16)}`
-  });
+  }, split);
   const pays = await asaas(env, "GET", `/subscriptions/${sub.id}/payments?limit=1`);
   const invoiceUrl = pays?.data?.[0]?.invoiceUrl || null;
   const lic = {
@@ -191,6 +212,9 @@ async function subscribe(request, env) {
     plan,
     customerId,
     subscriptionId: sub.id,
+    ref: useAff ? useAff.code : null,
+    refSplit: subSplitOk,
+    refPaid: 0,
     status: "pending",
     paidUntil: null,
     invoiceUrl,
@@ -471,6 +495,7 @@ async function webhook(request, env) {
           lic.paidUntil = LIFETIME_UNTIL;
           await onLifetimePaid(env, lic);
         }
+        await affRecordSale(env, lic, evt.payment);
         break;
       case "PAYMENT_CREATED":
       case "PAYMENT_OVERDUE":
@@ -480,6 +505,7 @@ async function webhook(request, env) {
       case "PAYMENT_CHARGEBACK_REQUESTED":
         lic.status = "blocked";
         lic.paidUntil = null;
+        await affReverseSale(env, lic, evt.payment);
         break;
       case "PAYMENT_DELETED":
         if (lic.status === "pending") lic.status = "abandoned";
@@ -499,6 +525,7 @@ async function webhook(request, env) {
         if (!lic.paidUntil || until > lic.paidUntil) lic.paidUntil = until;
         lic.status = "active";
         if (evt.payment.invoiceUrl) lic.invoiceUrl = evt.payment.invoiceUrl;
+        await affRecordSale(env, lic, evt.payment);
         break;
       }
       case "PAYMENT_CREATED":
@@ -512,6 +539,7 @@ async function webhook(request, env) {
       case "PAYMENT_CHARGEBACK_REQUESTED":
         lic.status = "blocked";
         lic.paidUntil = null;
+        await affReverseSale(env, lic, evt.payment);
         break;
       case "SUBSCRIPTION_DELETED":
       case "SUBSCRIPTION_INACTIVATED":
@@ -690,3 +718,147 @@ __name(validCpfCnpj, "validCpfCnpj");
 export {
   worker_default as default
 };
+
+// ---------- Programa de parceiros (afiliados) ----------
+function normCode(v) {
+  return String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16) || null;
+}
+async function getAff(env, code) {
+  if (!code) return null;
+  return await env.PAYMENTS_KV.get(`aff:${code}`, "json");
+}
+async function saveAff(env, aff) {
+  aff.updatedAt = new Date().toISOString();
+  await env.PAYMENTS_KV.put(`aff:${aff.code}`, JSON.stringify(aff));
+}
+async function createWithSplit(env, path, body, split) {
+  if (split) {
+    try {
+      return { data: await asaas(env, "POST", path, { ...body, split }), splitOk: true };
+    } catch (e) {
+      console.error("Split recusado, criando sem split:", e?.publicMessage || e);
+    }
+  }
+  return { data: await asaas(env, "POST", path, body), splitOk: false };
+}
+async function affRecordSale(env, lic, payment) {
+  try {
+    if (!lic.ref || !payment?.id) return;
+    const key = `affsale:${lic.ref}:${payment.id}`;
+    if (await env.PAYMENTS_KV.get(key)) return;
+    const aff = await getAff(env, lic.ref);
+    if (!aff) return;
+    if (lic.plan === "monthly" && (lic.refPaid || 0) >= AFF_MONTHLY_MAX) return;
+    const value = Number(payment.value || 0);
+    const net = Number(payment.netValue || value);
+    const commission = Math.round(net * AFF_PCT) / 100;
+    const sale = {
+      code: aff.code, paymentId: payment.id, plan: lic.plan, buyer: lic.name.split(" ")[0],
+      value, netValue: net, commission, auto: !!lic.refSplit, status: "pago",
+      date: todayBR()
+    };
+    await env.PAYMENTS_KV.put(key, JSON.stringify(sale));
+    aff.sales = (aff.sales || 0) + 1;
+    aff.total = Math.round(((aff.total || 0) + commission) * 100) / 100;
+    if (!lic.refSplit) aff.toPay = Math.round(((aff.toPay || 0) + commission) * 100) / 100;
+    aff.lastSale = sale.date;
+    await saveAff(env, aff);
+    if (lic.plan === "monthly") {
+      lic.refPaid = (lic.refPaid || 0) + 1;
+      if (lic.refPaid >= AFF_MONTHLY_MAX && lic.refSplit && lic.subscriptionId) {
+        await asaas(env, "PUT", `/subscriptions/${lic.subscriptionId}`, { split: [] }).catch((e) => console.error("Remover split", e));
+        lic.refSplit = false;
+      }
+    }
+  } catch (e) {
+    console.error("affRecordSale", e?.stack || e);
+  }
+}
+async function affReverseSale(env, lic, payment) {
+  try {
+    if (!lic.ref || !payment?.id) return;
+    const key = `affsale:${lic.ref}:${payment.id}`;
+    const sale = await env.PAYMENTS_KV.get(key, "json");
+    if (!sale || sale.status === "estornado") return;
+    sale.status = "estornado";
+    await env.PAYMENTS_KV.put(key, JSON.stringify(sale));
+    const aff = await getAff(env, lic.ref);
+    if (!aff) return;
+    aff.sales = Math.max(0, (aff.sales || 0) - 1);
+    aff.total = Math.max(0, Math.round(((aff.total || 0) - sale.commission) * 100) / 100);
+    if (!sale.auto) aff.toPay = Math.max(0, Math.round(((aff.toPay || 0) - sale.commission) * 100) / 100);
+    await saveAff(env, aff);
+  } catch (e) {
+    console.error("affReverseSale", e?.stack || e);
+  }
+}
+function affView(aff) {
+  return { code: aff.code, name: aff.name, status: aff.status, sales: aff.sales || 0, total: aff.total || 0, toPay: aff.toPay || 0, auto: !!aff.walletId, link: `${OFFICIAL_URL}/?ref=${aff.code}` };
+}
+async function affSignup(request, env) {
+  await rateLimit(env, request, "aff", 4, 3600);
+  const b = await readJson(request);
+  const name = String(b.name || "").trim().slice(0, 80);
+  const email = String(b.email || "").trim().toLowerCase().slice(0, 160);
+  const whatsapp = onlyDigits(b.whatsapp).slice(0, 15);
+  const instagram = String(b.instagram || "").trim().replace(/^@/, "").slice(0, 60);
+  const walletId = String(b.walletId || "").trim().slice(0, 60);
+  if (name.length < 3) throw publicError("Informe seu nome.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw publicError("Informe um e-mail v\xE1lido.");
+  if (whatsapp.length < 10) throw publicError("Informe seu WhatsApp com DDD.");
+  if (walletId && !/^[0-9a-fA-F-]{20,60}$/.test(walletId)) throw publicError("O ID da carteira Asaas parece incorreto. Confira ou deixe em branco.");
+  const existing = await env.PAYMENTS_KV.get(`affmail:${email}`);
+  if (existing) {
+    const a = await getAff(env, existing);
+    if (a) return json({ already: true, partner: affView(a) });
+  }
+  const first = name.split(/\s+/)[0].normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 8) || "PARCEIRO";
+  let code = null;
+  for (let i = 0; i < 8; i++) {
+    const c = first + String(Math.floor(10 + Math.random() * 90));
+    if (!await env.PAYMENTS_KV.get(`aff:${c}`)) { code = c; break; }
+  }
+  if (!code) throw publicError("N\xE3o foi poss\xEDvel gerar seu cupom. Tente de novo.", 500);
+  const aff = { code, name, email, whatsapp, instagram, walletId: walletId || null, status: "pending", sales: 0, total: 0, toPay: 0, createdAt: new Date().toISOString() };
+  await saveAff(env, aff);
+  await env.PAYMENTS_KV.put(`affmail:${email}`, code);
+  return json({ partner: affView(aff) });
+}
+async function affPublic(url, env) {
+  const aff = await getAff(env, normCode(url.searchParams.get("code")));
+  if (!aff || aff.status !== "active") return json({ ok: false });
+  return json({ ok: true, code: aff.code, name: aff.name.split(" ")[0] });
+}
+async function affPanel(request, env) {
+  await rateLimit(env, request, "affp", 30, 3600);
+  const b = await readJson(request);
+  const aff = await getAff(env, normCode(b.code));
+  if (!aff || aff.email !== String(b.email || "").trim().toLowerCase()) throw publicError("Cupom ou e-mail n\xE3o conferem.", 404);
+  const list = await env.PAYMENTS_KV.list({ prefix: `affsale:${aff.code}:`, limit: 200 });
+  const sales = [];
+  for (const k of list.keys) { const v = await env.PAYMENTS_KV.get(k.name, "json"); if (v) sales.push({ date: v.date, plan: v.plan, commission: v.commission, status: v.status, auto: v.auto }); }
+  sales.sort((x, y) => y.date < x.date ? -1 : 1);
+  return json({ partner: affView(aff), sales: sales.slice(0, 50) });
+}
+async function adminAff(request, env) {
+  await rateLimit(env, request, "adm", 60, 3600);
+  const b = await readJson(request);
+  const hash = (env.ADMIN_KEY_HASH || "").trim();
+  if (!hash) throw publicError("Painel n\xE3o configurado.", 503);
+  const got = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(b.key || "").trim())))].map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (!await safeEqual(got, hash)) throw publicError("Senha do painel incorreta.", 401);
+  if (b.action && b.code) {
+    const aff = await getAff(env, normCode(b.code));
+    if (!aff) throw publicError("Parceiro n\xE3o encontrado.", 404);
+    if (b.action === "approve") aff.status = "active";
+    else if (b.action === "block") aff.status = "blocked";
+    else if (b.action === "paid") aff.toPay = 0;
+    else if (b.action === "wallet") aff.walletId = String(b.walletId || "").trim() || null;
+    await saveAff(env, aff);
+  }
+  const list = await env.PAYMENTS_KV.list({ prefix: "aff:", limit: 500 });
+  const out = [];
+  for (const k of list.keys) { const a = await env.PAYMENTS_KV.get(k.name, "json"); if (a) out.push({ ...affView(a), email: a.email, whatsapp: a.whatsapp, instagram: a.instagram, walletId: a.walletId, createdAt: a.createdAt }); }
+  out.sort((x, y) => (y.createdAt || "") < (x.createdAt || "") ? -1 : 1);
+  return json({ partners: out, pct: AFF_PCT, monthlyMax: AFF_MONTHLY_MAX });
+}

@@ -38,7 +38,8 @@ enabled = true
 
 [vars]
 ASAAS_ENV = "production"       # PRODUÇÃO desde 10/11/2026 (Sandbox testado e aprovado)
-GRACE_DAYS = "3"               # dias de tolerância após o vencimento
+GRACE_DAYS = "3"
+ADMIN_KEY_HASH = "6161db168a5c3443b81cfcbebc896680bbd90b2e585f9322cd29dc9551171cbb"   # hash da senha do painel /admin.html (a senha não fica aqui)               # dias de tolerância após o vencimento
 
 # Segredos (NUNCA coloque aqui):
 #   npx wrangler secret put ASAAS_API_KEY

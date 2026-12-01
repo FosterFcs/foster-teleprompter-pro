@@ -578,6 +578,7 @@ footer .sig{margin-top:12px;font-size:.8rem}
     </div>
     <div class="row" style="gap:14px">
       <a href="#" id="lnkRestore">Já sou assinante: recuperar acesso</a>
+      <a href="/parceiro.html"><b>🤝 Seja parceiro e ganhe 20%</b></a>
       <a href="/termos.html">Termos e Privacidade</a>
       <a href="#" id="lnkIos">Instalar no iPhone</a>
     </div>
@@ -615,6 +616,8 @@ footer .sig{margin-top:12px;font-size:.8rem}
       <label class="f" for="sfName">Nome completo</label><input type="text" id="sfName" autocomplete="name" required>
       <label class="f" for="sfEmail">E-mail</label><input type="email" id="sfEmail" autocomplete="email" required>
       <label class="f" for="sfCpf">CPF ou CNPJ</label><input type="text" id="sfCpf" inputmode="numeric" required>
+      <label class="f" for="sfRef">Cupom de parceiro <span class="muted">(opcional)</span></label><input type="text" id="sfRef" autocomplete="off" style="text-transform:uppercase" placeholder="Ex.: JOAO27">
+      <p class="tiny muted hide" id="sfRefOk" style="margin:-4px 0 8px"></p>
       <label class="ck"><input type="checkbox" id="sfTerms" required> Li e aceito os <a href="/termos.html" target="_blank">Termos e Privacidade</a></label>
       <button class="btn pri big" style="width:100%" id="sfBtn">Assinar PRO Anual</button>
       <p class="tiny muted" id="sfNote">Pagamento processado pelo Asaas (Pix, boleto ou cartão). A liberação é automática após a confirmação.</p>
@@ -1241,7 +1244,7 @@ function bind(){
  document.addEventListener('click',e=>{if(e.target.matches('[data-close]')||e.target.classList.contains('modal'))closeModals()});
  $('#sfCpf').oninput=$('#rsCpf').oninput=e=>e.target.value=e.target.value.replace(/[^\d.\-\/]/g,'');
  $('#subForm').onsubmit=async e=>{e.preventDefault();const b=$('#sfBtn');b.disabled=true;const old=b.textContent;b.textContent='Gerando fatura…';
-  try{const j=await api('/api/subscribe',{name:$('#sfName').value,email:$('#sfEmail').value,cpf:$('#sfCpf').value,plan:selPlan,pay:PAYMODE});TOKEN=j.token;LS.set('fs_token',TOKEN);LIC=j.license;
+  try{const j=await api('/api/subscribe',{name:$('#sfName').value,email:$('#sfEmail').value,cpf:$('#sfCpf').value,plan:selPlan,pay:PAYMODE,ref:$('#sfRef').value.trim()});TOKEN=j.token;LS.set('fs_token',TOKEN);LIC=j.license;
    if(j.alreadyActive){await checkStatus();toast('Você já é PRO! Acesso liberado.');openPro()}else{showWait(j.invoiceUrl);if(j.invoiceUrl)window.open(j.invoiceUrl,'_blank')}}
   catch(err){toast(err.message,4000)}b.disabled=false;b.textContent=old};
  $('#pwCheck').onclick=async()=>{$('#pwMsg').textContent='Verificando…';const j=await checkStatus();if(j&&j.pro){toast('🎉 PRO liberado!');openPro()}else $('#pwMsg').textContent='Ainda não identificamos o pagamento. Pix leva poucos segundos; boleto, até 3 dias úteis.'};
@@ -1249,6 +1252,14 @@ function bind(){
  $('#paLogout').onclick=()=>{if(!confirm('Sair do PRO neste aparelho? Você pode recuperar depois com e-mail e CPF.'))return;LS.del('fs_token');LS.del('fs_lic');TOKEN=null;LIC=null;setPro(false);closeModals()};
  window.addEventListener('resize',placeTp);
 }
+/* parceiros: cupom vindo do link ?ref= */
+async function refInit(){const q=new URLSearchParams(location.search);const r=(q.get('ref')||q.get('cupom')||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+ if(r)LS.set('fs_ref',{code:r,ts:Date.now()});let cur=LS.get('fs_ref',null);if(cur&&Date.now()-cur.ts>30*864e5){LS.del('fs_ref');cur=null}
+ const inp=$('#sfRef');if(!inp)return;inp.oninput=()=>{inp.value=inp.value.toUpperCase().replace(/[^A-Z0-9]/g,'');clearTimeout(refInit.t);refInit.t=setTimeout(()=>refCheck(inp.value),500)};
+ if(cur){inp.value=cur.code;refCheck(cur.code,!!r)}}
+async function refCheck(code,announce){const el=$('#sfRefOk');if(!code){el.classList.add('hide');return}
+ try{const j=await fetch('/api/parceiro?code='+encodeURIComponent(code)).then(r=>r.json());el.classList.remove('hide');
+  if(j.ok){el.textContent='✅ Indicação de '+j.name;if(announce)toast('Indicação de '+j.name+' aplicada 🤝')}else el.textContent='Cupom não encontrado ou ainda não aprovado.'}catch(e){}}
 function closeModals(){$$('.modal').forEach(m=>m.classList.add('hide'));clearInterval(pollT)}
 
 /* tela cheia (com alternativa para iPhone) */
@@ -1446,7 +1457,7 @@ function crInit(){
  requestAnimationFrame(crLoop);crRender();
 }
 
-init();crInit();
+init();crInit();refInit();
 </script>
 </body>
 </html>

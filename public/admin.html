@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Painel de parceiros · Foster Studio</title>
+<meta name="theme-color" content="#07070d">
+<link rel="icon" href="/icon-192.png">
+<style>
+:root{--bg:#07070d;--card:#11111c;--line:#24243a;--txt:#f3f3f8;--mut:#a3a3bd;--grad:linear-gradient(135deg,#ff1f4b,#ff7a00 60%,#ffb000)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 Inter,system-ui,sans-serif}
+.w{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem;margin:6px 0 14px}
+input{padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#0a0a14;color:var(--txt);font:inherit}
+.btn{border:0;border-radius:10px;padding:9px 12px;font-weight:700;cursor:pointer;color:#fff;background:#1d1d30}
+.btn.pri{background:var(--grad)}.btn.g{background:#0f7a3d}.btn.r{background:#7a1022}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tag{font-size:.75rem;font-weight:800;padding:3px 8px;border-radius:99px;background:#24243a}
+.tag.pending{background:#5a4a00}.tag.active{background:#0f5a30}.tag.blocked{background:#5a0f1e}
+.mut{color:var(--mut);font-size:.85rem}.hide{display:none}
+.tot{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}.tot div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px}.tot b{display:block;font-size:1.3rem}
+</style>
+</head>
+<body>
+<div class="w">
+  <h1>🤝 Parceiros · Foster Studio</h1>
+  <div class="card" id="login">
+    <p>Digite a senha do painel:</p>
+    <div class="row"><input id="k" type="password" placeholder="FS-…" style="flex:1"><button class="btn pri" id="go">Entrar</button></div>
+    <p class="mut" id="lm"></p>
+  </div>
+  <div id="app" class="hide">
+    <div class="row" style="margin-bottom:10px"><input id="q" placeholder="Buscar nome, cupom ou e-mail" style="flex:1"><button class="btn" id="rf">↻ Atualizar</button><button class="btn" id="out">Sair</button></div>
+    <div class="tot" id="tot"></div>
+    <div id="list"></div>
+  </div>
+</div>
+<script>
+const $=s=>document.querySelector(s);let KEY='';let DATA=[];
+const brl=v=>'R$ '+Number(v||0).toFixed(2).replace('.',',');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ST={pending:'Aguardando',active:'Aprovado',blocked:'Bloqueado'};
+try{KEY=localStorage.getItem('fs_admin')||''}catch(e){}
+async function call(extra){const r=await fetch('/api/admin/parceiros',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:KEY,...extra})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Erro');DATA=j.partners;render();return j}
+function render(){const q=$('#q').value.trim().toLowerCase();const l=DATA.filter(p=>!q||[p.name,p.code,p.email,p.instagram].join(' ').toLowerCase().includes(q));
+ const s=(f)=>DATA.reduce((a,p)=>a+(+p[f]||0),0);
+ $('#tot').innerHTML=`<div><span class="mut">Parceiros</span><b>${DATA.length}</b></div><div><span class="mut">Aguardando</span><b>${DATA.filter(p=>p.status==='pending').length}</b></div><div><span class="mut">Vendas</span><b>${s('sales')}</b></div><div><span class="mut">Comissões</span><b>${brl(s('total'))}</b></div><div><span class="mut">A pagar manual</span><b>${brl(s('toPay'))}</b></div>`;
+ $('#list').innerHTML=l.map(p=>`<div class="card"><div class="row"><b style="font-size:1.05rem">${esc(p.name)}</b><span class="tag ${p.status}">${ST[p.status]||p.status}</span><span class="tag">${esc(p.code)}</span>${p.walletId?'<span class="tag active">split automático</span>':'<span class="tag pending">sem carteira Asaas</span>'}</div>
+ <div class="mut">${esc(p.email)} · <a href="https://wa.me/55${esc(p.whatsapp)}" target="_blank" style="color:#ffb36b">WhatsApp ${esc(p.whatsapp)}</a>${p.instagram?' · <a style="color:#ffb36b" target="_blank" href="https://instagram.com/'+esc(p.instagram)+'">@'+esc(p.instagram)+'</a>':''} · desde ${(p.createdAt||'').slice(0,10).split('-').reverse().join('/')}</div>
+ <div class="row" style="margin:8px 0"><span>Vendas: <b>${p.sales}</b></span><span>Comissões: <b>${brl(p.total)}</b></span><span>A pagar manual: <b>${brl(p.toPay)}</b></span></div>
+ <div class="row">${p.status!=='active'?`<button class="btn g" data-a="approve" data-c="${esc(p.code)}">✅ Aprovar</button>`:''}${p.status!=='blocked'?`<button class="btn r" data-a="block" data-c="${esc(p.code)}">⛔ Bloquear</button>`:''}${p.toPay>0?`<button class="btn" data-a="paid" data-c="${esc(p.code)}">💸 Marcar como pago</button>`:''}<button class="btn" data-a="wallet" data-c="${esc(p.code)}">🏦 Carteira Asaas</button></div></div>`).join('')||'<p class="mut">Nenhum parceiro ainda.</p>'}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,c=b.dataset.c;let extra={action:a,code:c};
+ if(a==='block'&&!confirm('Bloquear '+c+'? O cupom deixa de valer em vendas novas.'))return;
+ if(a==='paid'&&!confirm('Confirma que já pagou as comissões pendentes de '+c+'?'))return;
+ if(a==='wallet'){const w=prompt('Wallet ID do Asaas do parceiro (deixe vazio para remover):',(DATA.find(p=>p.code===c)||{}).walletId||'');if(w===null)return;extra.walletId=w}
+ b.disabled=true;try{await call(extra)}catch(err){alert(err.message)}b.disabled=false});
+async function enter(){$('#lm').textContent='Entrando…';try{await call({});try{localStorage.setItem('fs_admin',KEY)}catch(e){}$('#login').classList.add('hide');$('#app').classList.remove('hide')}catch(err){$('#lm').textContent=err.message}}
+$('#go').onclick=()=>{KEY=$('#k').value.trim();enter()};$('#k').onkeydown=e=>{if(e.key==='Enter')$('#go').click()};
+$('#q').oninput=render;$('#rf').onclick=()=>call({}).catch(err=>alert(err.message));
+$('#out').onclick=()=>{try{localStorage.removeItem('fs_admin')}catch(e){}location.reload()};
+if(KEY)enter();
+</script>
+</body>
+</html>
