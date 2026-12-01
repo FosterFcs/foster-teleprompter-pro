@@ -240,6 +240,15 @@ footer .sig{margin-top:12px;font-size:.8rem}
 .plan.feat.on{border-color:var(--yel);box-shadow:0 0 0 2px rgba(255,212,0,.35)}
 
 .spin{display:inline-block;animation:spin 1.4s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+
+/* teleprompter: fim suave do texto e tela cheia no celular */
+.tp{-webkit-mask-image:linear-gradient(180deg,#000 78%,transparent);mask-image:linear-gradient(180deg,#000 78%,transparent)}
+.tp.full{-webkit-mask-image:none;mask-image:none}
+.stage.ffs canvas,.stage:fullscreen canvas{object-fit:cover}
+.stage.ffs .hud,.stage:fullscreen .hud{top:calc(10px + env(safe-area-inset-top))}
+.stage.ffs .tp,.stage:fullscreen .tp{top:calc(44px + env(safe-area-inset-top));height:50%}
+.stage.ffs .tp-guide,.stage:fullscreen .tp-guide{top:22%}
+.stage.ffs .fsbar,.stage:fullscreen .fsbar{bottom:calc(16px + env(safe-area-inset-bottom))}
 </style>
 </head>
 <body>
@@ -957,7 +966,7 @@ function openScript(id){const s=SCR.find(x=>x.id===id);if(!s)return;CUR=id;LS.se
 const TP={on:false,off:0,last:0};
 function syncTpText(){$('#tpIn').textContent=$('#scText').value||DEFAULT_TXT;applyTp()}
 function applyTp(){const tp=$('#tp');tp.classList.toggle('hide',!SET.tpShow);$('#tpIn').style.fontSize=SET.fsz+'px';$('#tpGuide').classList.toggle('hide',!SET.tpGuide);$('#spdV').textContent=SET.spd;$('#fsV').textContent=SET.fsz+' px';placeTp()}
-function placeTp(){const h=$('#tp').clientHeight;const base=h*0.34;$('#tpIn').style.transform=`translateY(${base-TP.off}px)${SET.tpMir?' scaleX(-1)':''}`}
+function placeTp(){const h=$('#tp').clientHeight;const g=$('#tpGuide');const base=(g&&g.offsetTop)||h*0.34;$('#tpIn').style.transform=`translateY(${base-TP.off}px)${SET.tpMir?' scaleX(-1)':''}`}
 function tpLoop(ts){requestAnimationFrame(tpLoop);if(!TP.on){TP.last=ts;return}const dt=Math.min(0.1,(ts-TP.last)/1000);TP.last=ts;TP.off+=SET.spd*SET.fsz*0.5*dt;const max=$('#tpIn').scrollHeight;if(TP.off>max){TP.on=false}placeTp()}
 async function tpStart(){if(TP.on)return;if(SET.cd&&PRO)await countdown();TP.last=performance.now();TP.on=true}
 const tpPause=()=>TP.on=false, tpReset=()=>{TP.off=0;placeTp()};
